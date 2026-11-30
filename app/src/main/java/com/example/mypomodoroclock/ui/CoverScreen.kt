@@ -1,5 +1,11 @@
 package com.example.mypomodoroclock.ui
 
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,6 +31,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -34,12 +47,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.example.mypomodoroclock.data.AppPreferences
 import com.example.mypomodoroclock.viewmodel.ClockUiState
 import java.util.Locale
@@ -73,34 +90,50 @@ fun CoverScreen(
                 )
             }
     ) {
-        // Lớp ảnh nền (tự động căn vừa màn hình bé, không làm méo hay lệch ảnh)
-        if (state.currentWallpaperBitmap != null) {
+        // Lớp nền: hỗ trợ cả Ảnh tĩnh lẫn Video .mp4, tự căn vừa màn hình bé không bị méo
+        val videoPath = state.currentWallpaperFilePath
+        val hasVideo = state.currentWallpaperIsVideo && videoPath != null
+        if (state.currentWallpaperBitmap != null || hasVideo) {
             if (state.wallpaperFitMode == AppPreferences.FIT_BLUR) {
-                // Lớp 1: Phóng to làm nền lấp đầy màn hình với độ mờ rất nhẹ
-                Image(
-                    bitmap = state.currentWallpaperBitmap,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(3.dp)
-                )
+                // Lớp 1: Phóng to khung hình làm nền lấp đầy màn hình với độ mờ rất nhẹ
+                if (state.currentWallpaperBitmap != null) {
+                    Image(
+                        bitmap = state.currentWallpaperBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blur(3.dp)
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.08f))
                 )
-                // Lớp 2: Ảnh chính căn giữa vừa khít trong vùng an toàn (không bị cắt góc hay che bởi camera)
-                Image(
-                    bitmap = state.currentWallpaperBitmap,
-                    contentDescription = "Ảnh nền",
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .safeDrawingPadding()
-                )
+                // Lớp 2: Phát Video hoặc Ảnh chính căn giữa vừa khít trong vùng an toàn
+                if (hasVideo && videoPath != null) {
+                    key(videoPath) {
+                        VideoWallpaperPlayer(
+                            videoPath = videoPath,
+                            isCropFill = false,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .safeDrawingPadding()
+                        )
+                    }
+                } else if (state.currentWallpaperBitmap != null) {
+                    Image(
+                        bitmap = state.currentWallpaperBitmap,
+                        contentDescription = "Ảnh nền",
+                        contentScale = ContentScale.Fit,
+                        alignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .safeDrawingPadding()
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -108,13 +141,23 @@ fun CoverScreen(
                 )
             } else {
                 // Kiểu lấp đầy: Phóng cân xứng theo tỉ lệ gốc (không bị méo) và căn giữa màn hình
-                Image(
-                    bitmap = state.currentWallpaperBitmap,
-                    contentDescription = "Ảnh nền",
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.Center,
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (hasVideo && videoPath != null) {
+                    key(videoPath) {
+                        VideoWallpaperPlayer(
+                            videoPath = videoPath,
+                            isCropFill = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                } else if (state.currentWallpaperBitmap != null) {
+                    Image(
+                        bitmap = state.currentWallpaperBitmap,
+                        contentDescription = "Ảnh nền",
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -436,6 +479,171 @@ private fun CoverMediaPlayerPage(
             }
         }
     }
+}
+
+/**
+ * Trình phát video .mp4 lặp vòng, tự tắt tiếng để chạy song song Spotify và tự căn tỉ lệ.
+ */
+@Composable
+private fun VideoWallpaperPlayer(
+    videoPath: String,
+    isCropFill: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var activeSurface by remember { mutableStateOf<Surface?>(null) }
+    var isPrepared by remember { mutableStateOf(false) }
+    var videoWidth by remember { mutableIntStateOf(0) }
+    var videoHeight by remember { mutableIntStateOf(0) }
+
+    // Tạm dừng video khi thoát app và chạy lại khi quay lại
+    DisposableEffect(lifecycleOwner, videoPath) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    try {
+                        if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause()
+                    } catch (_: Exception) {
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    try {
+                        if (isPrepared && mediaPlayer?.isPlaying == false) mediaPlayer?.start()
+                    } catch (_: Exception) {
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            try {
+                mediaPlayer?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                mediaPlayer?.release()
+            } catch (_: Exception) {
+            }
+            mediaPlayer = null
+            activeSurface?.release()
+            activeSurface = null
+        }
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                val textureView = this
+                // Cho phép nền xung quanh trong suốt khi dùng chế độ Vừa khít (Nền mờ)
+                isOpaque = false
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        val surface = Surface(st)
+                        activeSurface = surface
+                        try {
+                            val mp = MediaPlayer().apply {
+                                setSurface(surface)
+                                setAudioAttributes(
+                                    AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                        .build()
+                                )
+                                setDataSource(videoPath)
+                                isLooping = true
+                                setVolume(0f, 0f) // Tắt hoàn toàn âm thanh video để không lẫn với Spotify
+                                setOnVideoSizeChangedListener { _, vw, vh ->
+                                    videoWidth = vw
+                                    videoHeight = vh
+                                    updateTextureTransform(textureView, vw, vh, isCropFill)
+                                }
+                                setOnPreparedListener { preparedMp ->
+                                    isPrepared = true
+                                    preparedMp.setVolume(0f, 0f)
+                                    preparedMp.start()
+                                }
+                                prepareAsync()
+                            }
+                            mediaPlayer = mp
+                        } catch (_: Exception) {
+                        }
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                        updateTextureTransform(textureView, videoWidth, videoHeight, isCropFill)
+                    }
+
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        isPrepared = false
+                        try {
+                            mediaPlayer?.stop()
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            mediaPlayer?.release()
+                        } catch (_: Exception) {
+                        }
+                        mediaPlayer = null
+                        activeSurface?.release()
+                        activeSurface = null
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                }
+            }
+        },
+        update = { textureView ->
+            updateTextureTransform(textureView, videoWidth, videoHeight, isCropFill)
+        }
+    )
+}
+
+/**
+ * Căn tỉ lệ video bằng Matrix (CenterCrop hoặc CenterFit) để không bị kéo méo hình.
+ */
+private fun updateTextureTransform(
+    textureView: TextureView,
+    videoWidth: Int,
+    videoHeight: Int,
+    isCropFill: Boolean
+) {
+    val viewW = textureView.width.toFloat()
+    val viewH = textureView.height.toFloat()
+    if (viewW <= 0f || viewH <= 0f || videoWidth <= 0 || videoHeight <= 0) return
+
+    val videoRatio = videoWidth.toFloat() / videoHeight.toFloat()
+    val viewRatio = viewW / viewH
+
+    val scaleX: Float
+    val scaleY: Float
+    if (isCropFill) {
+        if (videoRatio > viewRatio) {
+            scaleX = videoRatio / viewRatio
+            scaleY = 1f
+        } else {
+            scaleX = 1f
+            scaleY = viewRatio / videoRatio
+        }
+    } else {
+        if (videoRatio > viewRatio) {
+            scaleX = 1f
+            scaleY = viewRatio / videoRatio
+        } else {
+            scaleX = videoRatio / viewRatio
+            scaleY = 1f
+        }
+    }
+
+    val matrix = Matrix().apply {
+        setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
+    }
+    textureView.setTransform(matrix)
 }
 
 private fun formatSeconds(totalSeconds: Int): String {

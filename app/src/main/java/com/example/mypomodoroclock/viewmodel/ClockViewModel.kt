@@ -45,6 +45,8 @@ data class ClockUiState(
     val wallpaperNames: List<String> = emptyList(),
     val currentWallpaperIndex: Int = 0,
     val currentWallpaperBitmap: ImageBitmap? = null,
+    val currentWallpaperFilePath: String? = null,
+    val currentWallpaperIsVideo: Boolean = false,
     val isImportingWallpapers: Boolean = false,
     val linkedFolderName: String? = null,
     val mediaPlayback: MediaPlaybackState = MediaPlaybackState(),
@@ -343,14 +345,14 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Quản lý kho nhiều ảnh nền ---
 
-    // Thêm ảnh lẻ từ thư viện
+    // Thêm ảnh hoặc video lẻ từ thư viện
     fun addWallpapers(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isImportingWallpapers = true) }
             try {
                 val addedNames = withContext(Dispatchers.IO) {
-                    wallpaperHelper.saveImagesFromUris(uris)
+                    wallpaperHelper.saveMediaFromUris(uris)
                 }
                 appendSavedWallpapers(addedNames)
             } finally {
@@ -386,14 +388,14 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isImportingWallpapers = true) }
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val items = wallpaperHelper.extractImageItemsFromFolder(treeUri)
+                    val items = wallpaperHelper.extractMediaItemsFromFolder(treeUri)
                     val importedIds = prefs.importedFolderDocIds
                     val newItems = items.filter { it.docId !in importedIds }
 
                     val savedNames = mutableListOf<String>()
                     val newlyImportedIds = mutableSetOf<String>()
                     for (item in newItems) {
-                        val saved = wallpaperHelper.saveImageFromUri(item.uri)
+                        val saved = wallpaperHelper.saveMediaFromUri(item.uri)
                         if (saved != null) {
                             savedNames.add(saved)
                             newlyImportedIds.add(item.docId)
@@ -445,6 +447,8 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                     wallpaperNames = emptyList(),
                     currentWallpaperIndex = 0,
                     currentWallpaperBitmap = null,
+                    currentWallpaperFilePath = null,
+                    currentWallpaperIsVideo = false,
                     linkedFolderName = null
                 )
             }
@@ -466,7 +470,9 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         wallpaperNames = emptyList(),
                         currentWallpaperIndex = 0,
-                        currentWallpaperBitmap = null
+                        currentWallpaperBitmap = null,
+                        currentWallpaperFilePath = null,
+                        currentWallpaperIsVideo = false
                     )
                 }
             } else {
@@ -522,6 +528,9 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadWallpaperAt(index: Int) {
         val list = _uiState.value.wallpaperNames
         val fileName = list.getOrNull(index) ?: return
+        val isVideo = wallpaperHelper.isVideoFile(fileName)
+        val filePath = wallpaperHelper.getMediaFile(fileName).absolutePath
+
         viewModelScope.launch {
             val bitmap = withContext(Dispatchers.IO) {
                 wallpaperHelper.loadBitmap(fileName, maxSize = 1080)
@@ -529,11 +538,15 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     currentWallpaperIndex = index,
-                    currentWallpaperBitmap = bitmap
+                    currentWallpaperBitmap = bitmap,
+                    currentWallpaperFilePath = filePath,
+                    currentWallpaperIsVideo = isVideo
                 )
             }
         }
     }
+
+    fun isVideoFile(fileName: String): Boolean = wallpaperHelper.isVideoFile(fileName)
 
     // Đọc ảnh nhỏ làm thumbnail trong màn hình Cài đặt
     suspend fun loadThumbnail(fileName: String): ImageBitmap? = withContext(Dispatchers.IO) {

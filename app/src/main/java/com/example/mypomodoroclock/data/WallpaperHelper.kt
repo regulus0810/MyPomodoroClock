@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.compose.ui.graphics.ImageBitmap
@@ -13,36 +14,49 @@ import java.io.File
 import java.util.UUID
 
 /**
- * Đại diện cho 1 ảnh tìm thấy trong Folder (gồm mã docId để tránh nạp trùng và Uri để đọc file).
+ * Đại diện cho 1 file ảnh hoặc video tìm thấy trong Folder.
  */
-data class FolderImageItem(
+data class FolderMediaItem(
     val docId: String,
     val uri: Uri
 )
 
 /**
- * Quản lý việc lưu, đọc (giảm dung lượng tránh tràn RAM) và xóa nhiều ảnh nền.
+ * Quản lý việc lưu, đọc (ảnh & khung hình video) và xóa kho hình nền.
  */
 class WallpaperHelper(private val context: Context) {
 
-    // Thư mục riêng trong bộ nhớ app chứa các ảnh nền
+    // Thư mục riêng trong bộ nhớ app chứa cả ảnh và video nền
     private val wallpaperDir = File(context.filesDir, "wallpapers").apply {
         if (!exists()) mkdirs()
     }
 
+    fun isVideoFile(fileName: String): Boolean {
+        val lower = fileName.lowercase()
+        return lower.endsWith(".mp4") ||
+            lower.endsWith(".mov") ||
+            lower.endsWith(".webm") ||
+            lower.endsWith(".mkv")
+    }
+
+    fun getMediaFile(fileName: String): File = File(wallpaperDir, fileName)
+
     /**
-     * Copy danh sách ảnh người dùng vừa chọn vào bộ nhớ app, trả về danh sách tên file mới.
+     * Copy danh sách ảnh/video người dùng chọn vào bộ nhớ app, trả về danh sách tên file mới.
      */
-    fun saveImagesFromUris(uris: List<Uri>): List<String> {
-        return uris.mapNotNull { saveImageFromUri(it) }
+    fun saveMediaFromUris(uris: List<Uri>): List<String> {
+        return uris.mapNotNull { saveMediaFromUri(it) }
     }
 
     /**
-     * Copy 1 ảnh từ Uri vào bộ nhớ app, trả về tên file mới nếu thành công.
+     * Copy 1 ảnh hoặc video từ Uri vào bộ nhớ app, giữ đúng đuôi .mp4 cho video.
      */
-    fun saveImageFromUri(uri: Uri): String? {
-        val fileName = "bg_${UUID.randomUUID()}.jpg"
+    fun saveMediaFromUri(uri: Uri): String? {
+        val mime = context.contentResolver.getType(uri) ?: ""
+        val isVideo = mime.startsWith("video/") || isVideoFile(uri.toString())
+        val fileName = if (isVideo) "vid_${UUID.randomUUID()}.mp4" else "bg_${UUID.randomUUID()}.jpg"
         val destFile = File(wallpaperDir, fileName)
+
         return try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 destFile.outputStream().use { output ->
@@ -62,11 +76,15 @@ class WallpaperHelper(private val context: Context) {
     }
 
     /**
-     * Đọc ảnh nền với kích thước vừa đủ (tối đa maxSize px) để hiển thị mượt trên Z Flip 5.
+     * Đọc ảnh (hoặc khung hình đầu tiên của video) với kích thước tối ưu tránh tràn RAM.
      */
     fun loadBitmap(fileName: String, maxSize: Int = 1080): ImageBitmap? {
         val file = File(wallpaperDir, fileName)
         if (!file.exists()) return null
+
+        if (isVideoFile(fileName)) {
+            return loadVideoFrame(file, maxSize)
+        }
 
         return try {
             // Bước 1: Chỉ đọc kích thước ảnh trước (chưa nạp pixel vào RAM)
@@ -85,6 +103,34 @@ class WallpaperHelper(private val context: Context) {
             applyExifOrientation(file.absolutePath, rawBitmap).asImageBitmap()
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * Trích xuất khung hình đầu của video để làm thumbnail hoặc nền mờ phía sau.
+     */
+    private fun loadVideoFrame(file: File, maxSize: Int): ImageBitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val frame = retriever.getFrameAtTime(0L) ?: return null
+            if (frame.width > maxSize || frame.height > maxSize) {
+                val ratio = maxSize.toFloat() / maxOf(frame.width, frame.height)
+                val w = (frame.width * ratio).toInt().coerceAtLeast(1)
+                val h = (frame.height * ratio).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(frame, w, h, true)
+                if (scaled != frame) frame.recycle()
+                scaled.asImageBitmap()
+            } else {
+                frame.asImageBitmap()
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -119,10 +165,10 @@ class WallpaperHelper(private val context: Context) {
     }
 
     /**
-     * Quét toàn bộ file ảnh nằm trực tiếp trong thư mục người dùng vừa chọn.
+     * Quét toàn bộ file ảnh và video nằm trực tiếp trong thư mục người dùng vừa chọn.
      */
-    fun extractImageItemsFromFolder(treeUri: Uri): List<FolderImageItem> {
-        val items = mutableListOf<FolderImageItem>()
+    fun extractMediaItemsFromFolder(treeUri: Uri): List<FolderMediaItem> {
+        val items = mutableListOf<FolderMediaItem>()
         try {
             val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
@@ -138,9 +184,9 @@ class WallpaperHelper(private val context: Context) {
                 while (cursor.moveToNext()) {
                     val docId = cursor.getString(idCol)
                     val mimeType = cursor.getString(mimeCol) ?: ""
-                    if (mimeType.startsWith("image/")) {
+                    if (mimeType.startsWith("image/") || mimeType.startsWith("video/")) {
                         val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                        items.add(FolderImageItem(docId = docId, uri = fileUri))
+                        items.add(FolderMediaItem(docId = docId, uri = fileUri))
                     }
                 }
             }
@@ -151,7 +197,7 @@ class WallpaperHelper(private val context: Context) {
     }
 
     /**
-     * Xóa vĩnh viễn 1 file ảnh nền khỏi bộ nhớ app.
+     * Xóa vĩnh viễn 1 file ảnh hoặc video khỏi bộ nhớ app.
      */
     fun deleteImage(fileName: String) {
         val file = File(wallpaperDir, fileName)
@@ -161,7 +207,7 @@ class WallpaperHelper(private val context: Context) {
     }
 
     /**
-     * Xóa toàn bộ ảnh nền đã lưu trong bộ nhớ app.
+     * Xóa toàn bộ kho ảnh/video đã lưu trong bộ nhớ app.
      */
     fun clearAllImages() {
         wallpaperDir.listFiles()?.forEach { it.delete() }

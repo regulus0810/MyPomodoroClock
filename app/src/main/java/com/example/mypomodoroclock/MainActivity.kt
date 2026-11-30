@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
                             onOpenMediaPermission = viewModel::openMediaPermissionSettings,
                             onOpenSpotifyApp = viewModel::openSpotifyApp,
                             onSetAutoPauseAt30s = viewModel::setAutoPauseMusicAt30s,
+                            isVideoFile = viewModel::isVideoFile,
                             loadThumbnail = viewModel::loadThumbnail
                         )
                     }

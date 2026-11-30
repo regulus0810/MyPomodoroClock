@@ -77,6 +77,7 @@ fun SettingsScreen(
     onOpenMediaPermission: () -> Unit,
     onOpenSpotifyApp: () -> Unit,
     onSetAutoPauseAt30s: (Boolean) -> Unit,
+    isVideoFile: (String) -> Boolean,
     loadThumbnail: suspend (String) -> ImageBitmap?
 ) {
     // Bộ chọn nhiều ảnh lẻ từ thư viện điện thoại
@@ -195,7 +196,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Kho ảnh nền (${state.wallpaperNames.size})",
+                        text = "Kho ảnh & video nền (${state.wallpaperNames.size})",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -212,7 +213,7 @@ fun SettingsScreen(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // 2 nút chọn ảnh kết hợp: Chọn ảnh lẻ & Chọn cả Folder
+                // 2 nút chọn kết hợp: Chọn ảnh/video lẻ & Chọn cả Folder
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -220,14 +221,14 @@ fun SettingsScreen(
                     Button(
                         onClick = {
                             multiImagePicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                             )
                         },
                         enabled = !state.isImportingWallpapers,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                     ) {
-                        Text("+ Chọn ảnh lẻ", fontSize = 13.sp)
+                        Text("+ Chọn ảnh/video", fontSize = 13.sp)
                     }
 
                     OutlinedButton(
@@ -266,7 +267,7 @@ fun SettingsScreen(
                 if (state.isImportingWallpapers) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Đang nạp ảnh từ máy...",
+                        text = "Đang nạp ảnh/video từ máy...",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -276,7 +277,7 @@ fun SettingsScreen(
 
                 if (state.wallpaperNames.isEmpty()) {
                     Text(
-                        text = "Chưa có ảnh nào. Hãy chọn ảnh lẻ hoặc chọn cả Folder chứa ảnh.",
+                        text = "Chưa có ảnh/video nào. Hãy chọn lẻ hoặc chọn cả Folder chứa ảnh và video .mp4.",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -285,6 +286,7 @@ fun SettingsScreen(
                         itemsIndexed(state.wallpaperNames, key = { _, name -> name }) { index, name ->
                             WallpaperThumbnailItem(
                                 fileName = name,
+                                isVideo = isVideoFile(name),
                                 isSelected = index == state.currentWallpaperIndex,
                                 loadThumbnail = loadThumbnail,
                                 onSelect = { onSelectWallpaper(index) },
@@ -479,6 +481,7 @@ fun SettingsScreen(
 @Composable
 private fun WallpaperThumbnailItem(
     fileName: String,
+    isVideo: Boolean,
     isSelected: Boolean,
     loadThumbnail: suspend (String) -> ImageBitmap?,
     onSelect: () -> Unit,
@@ -515,7 +518,21 @@ private fun WallpaperThumbnailItem(
             )
         }
 
-        // Nút xóa ảnh ở góc trên bên phải
+        // Nhãn nhỏ phân biệt file Video .mp4 với ảnh tĩnh
+        if (isVideo) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.7f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text("▶", color = Color.White, fontSize = 10.sp)
+            }
+        }
+
+        // Nút xóa ở góc trên bên phải
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
